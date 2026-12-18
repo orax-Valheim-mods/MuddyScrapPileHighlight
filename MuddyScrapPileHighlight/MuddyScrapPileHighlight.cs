@@ -31,6 +31,8 @@ namespace MuddyScrapPileHighlight
         private PileTracker tracker;
         private ShellHighlighter shell;
         private ScreenMarkers markers;
+        private ColliderBoxes boxes;
+        private PickaxeTargets pickaxe;
 
         /// <summary>
         /// When the highlight is next allowed to refresh. The scan and the shells only
@@ -71,6 +73,8 @@ namespace MuddyScrapPileHighlight
             tracker = new PileTracker(config, Logger);
             shell = new ShellHighlighter(config, Logger);
             markers = new ScreenMarkers(config, Logger);
+            boxes = new ColliderBoxes(config, Logger);
+            pickaxe = new PickaxeTargets(config, Logger);
 
             Logger.LogInfo(
                 $"{PluginName} {PluginVersion} loaded - toggle: {DescribeShortcut(config.ToggleKey.Value)}, "
@@ -134,6 +138,12 @@ namespace MuddyScrapPileHighlight
 
             wasActive = true;
 
+            // The pickaxe target has to keep up with the camera and the swing, so it runs
+            // on its own short timer instead of the scan cadence; between two passes it
+            // costs one time compare, and the tint compare one set compare.
+            pickaxe.Tick(tracker.Chunks, Time.time);
+            shell.SyncTargets(pickaxe.Targets);
+
             // One time compare per frame; the real work below only runs on the
             // ScanInterval cadence. The clamp matches the one inside PileTracker.Tick so
             // both fire on the very same frame.
@@ -160,6 +170,21 @@ namespace MuddyScrapPileHighlight
 
             // Drawn last so the marker sits over the game's own GUI as well.
             markers.Draw(tracker.Chunks);
+        }
+
+        /// <summary>
+        /// Draws the collider wireframes once the scene is rendered, which is when GL
+        /// can still depth-test against it. Same gate as OnGUI: outside the working
+        /// state the tracked set is empty anyway, so nothing is ever emitted.
+        /// </summary>
+        private void OnRenderObject()
+        {
+            if (!config.Enabled.Value || Player.m_localPlayer == null || !inCrypt)
+            {
+                return;
+            }
+
+            boxes.Draw(tracker.Chunks);
         }
 
         private void OnDestroy()

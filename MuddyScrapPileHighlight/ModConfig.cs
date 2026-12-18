@@ -3,6 +3,16 @@ using UnityEngine;
 
 namespace MuddyScrapPileHighlight
 {
+    /// <summary>What the pickaxe target does to the pieces the next blow would hit.</summary>
+    internal enum TargetMode
+    {
+        /// <summary>Draw them in PickaxeTargetColor.</summary>
+        Recolour,
+
+        /// <summary>Hide their shell, leaving the bare rock the game draws.</summary>
+        RemoveShell,
+    }
+
     /// <summary>
     /// Every tunable of the mod, bound to BepInEx/Config/orax.MuddyScrapPileHighlight.cfg.
     /// Entries are read live, so a change applies on the next tick without a restart.
@@ -20,6 +30,10 @@ namespace MuddyScrapPileHighlight
         internal readonly ConfigEntry<bool> HideCryptWater;
         internal readonly ConfigEntry<bool> Marker;
         internal readonly ConfigEntry<Color> MarkerColor;
+        internal readonly ConfigEntry<bool> PickaxeTarget;
+        internal readonly ConfigEntry<TargetMode> PickaxeTargetMode;
+        internal readonly ConfigEntry<Color> PickaxeTargetColor;
+        internal readonly ConfigEntry<bool> ColliderBoxes;
         internal readonly ConfigEntry<float> MarkerSize;
         internal readonly ConfigEntry<bool> MarkerDistance;
         internal readonly ConfigEntry<bool> DebugLog;
@@ -94,7 +108,7 @@ namespace MuddyScrapPileHighlight
             ShellColor = file.Bind(
                 "Highlight",
                 "ShellColor",
-                (Color)new Color32(255, 191, 0, 16),
+                (Color)new Color32(255, 191, 0, 14),
                 new ConfigDescription("Shell colour, alpha included.")
             );
 
@@ -160,6 +174,59 @@ namespace MuddyScrapPileHighlight
                 "MarkerDistance",
                 true,
                 new ConfigDescription("Show the distance to the fragment next to its marker.")
+            );
+
+            // The shells glow on every tracked fragment, so the pieces a blow would
+            // actually break need a colour of their own: the game tests a fan of spheres
+            // from the character's body, not a ray from the crosshair, and the two
+            // disagree - by design this follows the blow, not the cursor.
+            PickaxeTarget = file.Bind(
+                "Highlight",
+                "PickaxeTarget",
+                true,
+                new ConfigDescription(
+                    "Recolour the mud scrap pieces a pickaxe blow would hit right now. "
+                        + "Only active while a pickaxe is equipped; the test is the "
+                        + "game's own melee fan, so it follows where the blow lands "
+                        + "rather than the crosshair."
+                )
+            );
+
+            // Two ways of pointing a blow out: recolouring the pieces it would hit, or
+            // taking their glow away so the bare rock shows. The second only reads while
+            // the shells are on.
+            PickaxeTargetMode = file.Bind(
+                "Highlight",
+                "PickaxeTargetMode",
+                TargetMode.Recolour,
+                new ConfigDescription(
+                    "What the pickaxe target does to the pieces the next blow would hit: "
+                        + "Recolour draws them in PickaxeTargetColor, RemoveShell hides "
+                        + "their shell so the bare rock shows (needs Shell on)."
+                )
+            );
+
+            // Green reads at a glance against the orange shell and the crypt's browns.
+            PickaxeTargetColor = file.Bind(
+                "Highlight",
+                "PickaxeTargetColor",
+                (Color)new Color32(0, 255, 128, 14),
+                new ConfigDescription(
+                    "Colour of the pieces a pickaxe blow would hit, alpha included."
+                )
+            );
+
+            // Off by default: it is a debug-style visual, useful to check what the
+            // pickaxe actually hits, but not something every player wants on screen.
+            ColliderBoxes = file.Bind(
+                "Highlight",
+                "ColliderBoxes",
+                false,
+                new ConfigDescription(
+                    "Draw a wireframe of the hit areas of every tracked fragment - the "
+                        + "colliders MineRock5 tests a pickaxe hit against, each as the "
+                        + "box its own bounds fill - in the marker colour."
+                )
             );
 
             DebugLog = file.Bind(

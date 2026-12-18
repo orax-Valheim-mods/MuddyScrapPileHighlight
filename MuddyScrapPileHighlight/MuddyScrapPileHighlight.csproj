@@ -51,6 +51,7 @@
     <PackageReference Include="JotunnLib" Version="2.30.2" />
   </ItemGroup>
 
+
   <PropertyGroup>
     <VALHEIM_MANAGED>$(VALHEIM_INSTALL)/valheim_Data/Managed</VALHEIM_MANAGED>
     <UNITY_FOLDER>$(SolutionDir)MuddyScrapPileHighlightUnity</UNITY_FOLDER>

@@ -61,6 +61,13 @@ namespace MuddyScrapPileHighlight
             internal int VertexCount;
 
             internal bool Visible = true;
+
+            /// <summary>
+            /// True for a piece of a fracturable chunk. The game draws those from the
+            /// root's combined mesh and keeps their own renderers off, so their shell
+            /// follows the piece GameObject instead of its renderer.
+            /// </summary>
+            internal bool Piece;
         }
 
         private readonly ModConfig config;
@@ -79,6 +86,30 @@ namespace MuddyScrapPileHighlight
         private string shellTintProperty;
         private float appliedWidth = -1f;
         private Color appliedColor = new Color(0f, 0f, 0f, 0f);
+
+        /// <summary>The second colour: the pieces the next pickaxe blow would hit.</summary>
+        private Material targetMaterial;
+        private Color appliedTargetColor = new Color(0f, 0f, 0f, 0f);
+
+        /// <summary>Shells currently drawn in the target colour, to put the plain one back.</summary>
+        private readonly HashSet<ShellBinding> tinted = new HashSet<ShellBinding>();
+
+        /// <summary>Shells currently hidden by RemoveShell, to put the plain glow back.</summary>
+        private readonly HashSet<ShellBinding> suppressed = new HashSet<ShellBinding>();
+
+        /// <summary>The mode the shells were last drawn for, so editing it applies at once.</summary>
+        private TargetMode appliedTargetMode;
+
+        /// <summary>The target set the tinted shells reflect, so an unchanged frame is free.</summary>
+        private readonly HashSet<MineRock5.HitArea> requestedTargets =
+            new HashSet<MineRock5.HitArea>();
+
+        private bool targetDirty;
+
+        /// <summary>Source renderer -> its shell: how a hit area finds the piece it draws.</summary>
+        private readonly Dictionary<Renderer, ShellBinding> bindingsBySource =
+            new Dictionary<Renderer, ShellBinding>();
+
         private float nextShaderRetry;
         private float nextStateLog;
         private bool loggedShaderError;
@@ -108,7 +139,10 @@ namespace MuddyScrapPileHighlight
         /// </param>
         internal void Sync(HashSet<GameObject> tracked, bool changed)
         {
-            if (!config.Shell.Value || !config.Enabled.Value)
+            // The target colour is drawn on the same shells, so the shells are built
+            // whenever either colour is wanted: turning the plain glow off must not take
+            // the pickaxe target with it.
+            if (!config.Enabled.Value || (!config.Shell.Value && !config.PickaxeTarget.Value))
             {
                 Clear();
                 return;
@@ -136,6 +170,13 @@ namespace MuddyScrapPileHighlight
             {
                 shellMaterial.SetColor(shellTintProperty, color);
                 appliedColor = color;
+            }
+
+            Color targetColor = config.PickaxeTargetColor.Value;
+            if (targetMaterial != null && targetColor != appliedTargetColor)
+            {
+                targetMaterial.SetColor(shellTintProperty, targetColor);
+                appliedTargetColor = targetColor;
             }
 
             if (config.DebugLog.Value)
@@ -173,6 +214,14 @@ namespace MuddyScrapPileHighlight
                 RefreshSources();
             }
 
+            if (targetDirty)
+            {
+                // The tinted shells were destroyed or rebuilt with the rest: put the target
+                // colour back on the pieces the blow would still hit.
+                targetDirty = false;
+                ApplyTargets();
+            }
+
             if (config.DebugLog.Value && Time.time >= nextStateLog)
             {
                 // A compact state line per pile: if no transition ever fires while pieces
@@ -180,6 +229,115 @@ namespace MuddyScrapPileHighlight
                 nextStateLog = Time.time + 5f;
                 LogBindingStates();
             }
+        }
+
+        /// <summary>
+        /// Tints the shells of the pieces a pickaxe blow would hit with the target colour,
+        /// and puts the shell colour back on the ones it just left. Called every frame, so
+        /// an unchanged set costs one compare and touches no renderer.
+        /// </summary>
+        internal void SyncTargets(HashSet<MineRock5.HitArea> wanted)
+        {
+            if (!requestedTargets.SetEquals(wanted))
+            {
+                requestedTargets.Clear();
+                requestedTargets.UnionWith(wanted);
+                targetDirty = true;
+            }
+
+            // Changing the mode changes how the pieces look without changing the set, so
+            // it has to mark the shells dirty on its own.
+            TargetMode mode = config.PickaxeTargetMode.Value;
+            if (mode != appliedTargetMode)
+            {
+                appliedTargetMode = mode;
+                targetDirty = true;
+            }
+
+            if (!targetDirty || !EnsureMaterial())
+            {
+                return;
+            }
+
+            targetDirty = false;
+            ApplyTargets();
+        }
+
+        /// <summary>
+        /// Marks the shells of the wanted pieces the way the mode asks - the target colour
+        /// or no glow at all - and puts the plain one back on the pieces that just left.
+        /// A marked shell is enabled (or hidden) whatever its source renderer says: the
+        /// game draws a chunk from its combined mesh and keeps the per-area renderers
+        /// switched off, so the piece only ever shows through its own shell.
+        /// </summary>
+        private void ApplyTargets()
+        {
+            foreach (ShellBinding binding in tinted)
+            {
+                RestoreShell(binding);
+            }
+
+            foreach (ShellBinding binding in suppressed)
+            {
+                RestoreShell(binding);
+            }
+
+            tinted.Clear();
+            suppressed.Clear();
+
+            bool recolour = config.PickaxeTargetMode.Value == TargetMode.Recolour;
+
+            foreach (MineRock5.HitArea area in requestedTargets)
+            {
+                if (area == null || area.m_meshRenderer == null)
+                {
+                    continue;
+                }
+
+                if (!bindingsBySource.TryGetValue(area.m_meshRenderer, out ShellBinding binding))
+                {
+                    continue;
+                }
+
+                if (binding.Shell == null)
+                {
+                    continue;
+                }
+
+                if (recolour)
+                {
+                    binding.Shell.sharedMaterial = targetMaterial;
+                    binding.Shell.enabled = true;
+                    tinted.Add(binding);
+                    continue;
+                }
+
+                // RemoveShell: no colour of its own, the glow simply goes away and the
+                // rock underneath shows as the game draws it.
+                binding.Shell.enabled = false;
+                suppressed.Add(binding);
+            }
+
+            if (config.DebugLog.Value)
+            {
+                log.LogInfo(
+                    $"Pickaxe target shells: {requestedTargets.Count} piece(s) wanted, "
+                        + $"{tinted.Count} tinted, {suppressed.Count} hidden, "
+                        + $"{bindingsBySource.Count} shell(s) known"
+                );
+            }
+        }
+
+        /// <summary>Puts a shell back to the plain glow, or off when that is not drawn.</summary>
+        private void RestoreShell(ShellBinding binding)
+        {
+            if (binding.Shell == null)
+            {
+                return;
+            }
+
+            binding.Shell.sharedMaterial = shellMaterial;
+            binding.Shell.enabled = config.Shell.Value && binding.Visible;
         }
 
         private void LogBindingStates()
@@ -315,6 +473,18 @@ namespace MuddyScrapPileHighlight
 
             foreach (ShellBinding binding in bindings)
             {
+                if (
+                    binding.Source != null
+                    && bindingsBySource.TryGetValue(binding.Source, out ShellBinding mapped)
+                    && mapped == binding
+                )
+                {
+                    bindingsBySource.Remove(binding.Source);
+                }
+
+                tinted.Remove(binding);
+                suppressed.Remove(binding);
+
                 if (binding.Shell != null)
                 {
                     Object.Destroy(binding.Shell.gameObject);
@@ -377,20 +547,34 @@ namespace MuddyScrapPileHighlight
                         binding.Shell.gameObject.layer = binding.Source.gameObject.layer;
                     }
 
+                    // A chunk piece is drawn from the root's combined mesh, so the game
+                    // keeps its own renderer off for as long as it is there: the piece
+                    // GameObject going inactive is what says it was mined away.
                     bool visible =
                         binding.Source != null
-                        && binding.Source.enabled
-                        && !binding.Source.forceRenderingOff
-                        && current != null;
-                    if (visible == binding.Visible)
+                        && current != null
+                        && (
+                            binding.Piece
+                                ? binding.Source.gameObject.activeInHierarchy
+                                : binding.Source.enabled && !binding.Source.forceRenderingOff
+                        );
+
+                    // A target keeps its shell on whatever its source says: the game draws
+                    // a chunk from its combined mesh and leaves the per-area renderers
+                    // off, so a piece is only ever visible through its own shell.
+                    bool shown =
+                        tinted.Contains(binding)
+                        || (config.Shell.Value && visible && !suppressed.Contains(binding));
+                    if (visible == binding.Visible && shown == binding.Shell.enabled)
                     {
                         continue;
                     }
 
+                    bool changedVisibility = visible != binding.Visible;
                     binding.Visible = visible;
-                    binding.Shell.enabled = visible;
+                    binding.Shell.enabled = shown;
 
-                    if (config.DebugLog.Value)
+                    if (changedVisibility && config.DebugLog.Value)
                     {
                         log.LogInfo(
                             $"Shell source {DescribeSource(binding)}: "
@@ -434,6 +618,11 @@ namespace MuddyScrapPileHighlight
                 return "source destroyed";
             }
 
+            if (binding.Piece)
+            {
+                return "piece mined";
+            }
+
             if (!binding.Source.enabled)
             {
                 return "renderer disabled";
@@ -456,6 +645,13 @@ namespace MuddyScrapPileHighlight
             }
 
             shells.Clear();
+            bindingsBySource.Clear();
+            tinted.Clear();
+            suppressed.Clear();
+
+            // Nothing is drawn any more: the next frame has to put the target colour back
+            // on the shells the next scan creates.
+            targetDirty = requestedTargets.Count > 0;
         }
 
         private void ClearMeshCache()
@@ -481,6 +677,13 @@ namespace MuddyScrapPileHighlight
         {
             List<ShellBinding> created = new List<ShellBinding>();
 
+            // A fracturable chunk draws its pieces through one combined mesh on the root.
+            // A shell grown from that copy covers the pile whole, so it would sit over the
+            // piece the target colour tints and read as a second glow laid on top. Each
+            // piece carries its own shell instead, and the one a blow would hit simply
+            // changes colour.
+            MineRock5 chunk = pile.GetComponent<MineRock5>();
+
             MeshFilter[] filters = pile.GetComponentsInChildren<MeshFilter>(true);
             foreach (MeshFilter filter in filters)
             {
@@ -490,6 +693,17 @@ namespace MuddyScrapPileHighlight
                 {
                     continue;
                 }
+
+                if (chunk != null && filter == chunk.m_meshFilter)
+                {
+                    // The chunk's own filter: the mesh every piece is combined into.
+                    continue;
+                }
+
+                bool piece = chunk != null;
+                bool visible = piece
+                    ? sourceRenderer.gameObject.activeInHierarchy
+                    : sourceRenderer.enabled;
 
                 GameObject shell = new GameObject("MuddyScrapPileHighlight_Shell");
                 shell.transform.SetParent(filter.transform, false);
@@ -503,7 +717,8 @@ namespace MuddyScrapPileHighlight
                 shellRenderer.receiveShadows = false;
                 shellRenderer.lightProbeUsage = LightProbeUsage.Off;
                 shellRenderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
-                shellRenderer.enabled = sourceRenderer.enabled;
+                // With the plain glow off, a shell only ever shows while it is a target.
+                shellRenderer.enabled = config.Shell.Value && visible;
 
                 if (!source.isReadable)
                 {
@@ -516,21 +731,33 @@ namespace MuddyScrapPileHighlight
                         Vector3.one * (1f + ((2f * appliedWidth) / smallest));
                 }
 
-                created.Add(
-                    new ShellBinding
-                    {
-                        Source = sourceRenderer,
-                        SourceFilter = filter,
-                        ShellFilter = shellFilter,
-                        Shell = shellRenderer,
-                        Mesh = source,
-                        VertexCount = source.vertexCount,
-                        Visible = sourceRenderer.enabled,
-                    }
-                );
+                ShellBinding binding = new ShellBinding
+                {
+                    Source = sourceRenderer,
+                    SourceFilter = filter,
+                    ShellFilter = shellFilter,
+                    Shell = shellRenderer,
+                    Mesh = source,
+                    VertexCount = source.vertexCount,
+                    Visible = visible,
+                    Piece = piece,
+                };
+
+                created.Add(binding);
+
+                // MineRock5 keeps the per-area renderers switched off but records them in
+                // its hit areas, which is how a piece a blow would hit finds its shell.
+                bindingsBySource[sourceRenderer] = binding;
             }
 
             shells[pile] = created;
+            log.LogInfo($"Shells: {created.Count} binding(s) for {pile.name}");
+
+            if (created.Count > 0 && requestedTargets.Count > 0)
+            {
+                // A shell born after the target was chosen still has to take the colour.
+                targetDirty = true;
+            }
         }
 
         /// <summary>
@@ -606,10 +833,17 @@ namespace MuddyScrapPileHighlight
                 appliedColor = config.ShellColor.Value;
                 shellMaterial.SetColor(tint, appliedColor);
 
+                // The same shader for the pieces a pickaxe blow would hit, with its own
+                // colour so switching one piece leaves every other shell alone.
+                targetMaterial = new Material(shader);
+                appliedTargetColor = config.PickaxeTargetColor.Value;
+                targetMaterial.SetColor(tint, appliedTargetColor);
+
                 // Transparent queue, so opaque geometry that wrote depth (crypt stone,
                 // walls, terrain) still occludes the shell. Water is handled by hiding it,
                 // never by a later queue - that cost the shell its occlusion.
                 shellMaterial.renderQueue = TransparentQueue;
+                targetMaterial.renderQueue = TransparentQueue;
                 log.LogInfo(
                     $"Shell shader: {shaderName}, tint property {tint}, "
                         + $"render queue {shellMaterial.renderQueue}"

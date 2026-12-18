@@ -462,7 +462,7 @@ namespace MuddyScrapPileHighlight
         /// build bakes the French "Tas de boue" straight into the prefab. No ore name in
         /// the game contains "mud", so this cannot claim copper, tin or stone by mistake.
         /// </summary>
-        private static bool IsMuddyMineRock(GameObject mineRock)
+        internal static bool IsMuddyMineRock(GameObject mineRock)
         {
             string name = mineRock.GetComponent<MineRock5>()?.m_name;
             if (string.IsNullOrEmpty(name))
